@@ -12,6 +12,32 @@ import {
   THEME_BOOTSTRAP_SCRIPT_HASH,
 } from "../../lib/csp";
 
+const cspConfig = require("../../lib/csp-config.js") as {
+  buildCSP: () => string;
+  SECURITY_HEADERS: Record<string, string>;
+};
+
+/** Directive-level diff between two CSP header strings, for drift failures. */
+function cspDirectiveDiff(expected: string, actual: string): string[] {
+  const expectedMap = parseCSP(expected);
+  const actualMap = parseCSP(actual);
+  const diffs: string[] = [];
+  for (const name of new Set([...expectedMap.keys(), ...actualMap.keys()])) {
+    const expectedValues = expectedMap.get(name);
+    const actualValues = actualMap.get(name);
+    if (expectedValues === undefined) {
+      diffs.push(`${name}: only in CommonJS config (${actualValues?.join(" ")})`);
+    } else if (actualValues === undefined) {
+      diffs.push(`${name}: only in lib/csp (${expectedValues.join(" ")})`);
+    } else if (expectedValues.join(" ") !== actualValues.join(" ")) {
+      diffs.push(
+        `${name}: lib/csp=[${expectedValues.join(" ")}] csp-config.js=[${actualValues.join(" ")}]`,
+      );
+    }
+  }
+  return diffs;
+}
+
 /**
  * CSP validation matrix — positive, negative, boundary, failure, regression.
  *
