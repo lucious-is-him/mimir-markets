@@ -4,7 +4,7 @@ import { WalletProvider } from "@/lib/wallet";
 import { XmtpProvider } from "@/lib/xmtp/XmtpProvider";
 import { Toaster } from "sonner";
 import NextTopLoader from "nextjs-toploader";
-import { THEME_BOOTSTRAP_SCRIPT } from "@/lib/theme-bootstrap.js";
+import { buildThemeBootstrapScript } from "@/lib/theme-bootstrap";
 
 export default function RootLayout({
   children,
@@ -24,7 +24,7 @@ export default function RootLayout({
          */}
         <script
           dangerouslySetInnerHTML={{
-            __html: THEME_BOOTSTRAP_SCRIPT,
+            __html: buildThemeBootstrapScript(),
           }}
         />
       </head>

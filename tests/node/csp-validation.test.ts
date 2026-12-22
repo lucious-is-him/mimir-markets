@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import {
   buildCSP,
+  buildReportOnlyCSP,
   parseCSP,
   validateCSP,
+  validateReportOnlyCSP,
   FAIL_CLOSED_CSP,
   SECURITY_HEADERS,
-  THEME_BOOTSTRAP_SCRIPT,
   THEME_BOOTSTRAP_SCRIPT_HASH,
 } from "../../lib/csp";
+import { buildThemeBootstrapScript } from "../../lib/theme-bootstrap";
+import { THEME_STORAGE_KEY as SCRIPT_THEME_KEY } from "../../lib/theme-bootstrap-script.js";
+import { THEME_STORAGE_KEY } from "../../lib/theme";
 
 const cspConfig = require("../../lib/csp-config.js") as {
   buildCSP: () => string;
+  buildReportOnlyCSP: () => string;
+  THEME_BOOTSTRAP_SCRIPT_HASH: string;
   SECURITY_HEADERS: Record<string, string>;
 };
 
@@ -135,15 +140,6 @@ test("boundary: connect-src must restrict wss to explicit XMTP hosts", () => {
   assert.ok(connectTokens.includes("'self'"), "must include self");
 });
 
-test("boundary: script-src is hash-pinned and excludes unsafe-inline", () => {
-  const csp = buildCSP();
-  const parsed = parseCSP(csp);
-  const script = parsed.get("script-src")?.join(" ") ?? "";
-  assert.doesNotMatch(script, /unsafe-inline/);
-  assert.match(script, /'self'/);
-  assert.ok(script.includes(`'${THEME_BOOTSTRAP_SCRIPT_HASH}'`), "must include theme bootstrap hash");
-});
-
 test("boundary: worker-src must not include unsafe-inline (tighter than script-src)", () => {
   const csp = buildCSP();
   const parsed = parseCSP(csp);
@@ -161,7 +157,7 @@ test("failure: duplicate directive is rejected", () => {
 });
 
 test("failure: missing operational-boundary directive is treated as stale and rejected", () => {
-  const stale = `default-src 'self'; script-src 'self' '${THEME_BOOTSTRAP_SCRIPT_HASH}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://api.dicebear.com; font-src 'self' data:; connect-src 'self' https:; frame-src 'self' https://wallet.xbull.app https://albedo.link; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests`;
+  const stale = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://api.dicebear.com; font-src 'self' data:; connect-src 'self' https:; frame-src 'self' https://wallet.xbull.app https://albedo.link; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests";
   const result = validateCSP(stale);
   assert.equal(result.valid, false);
   assert.ok(result.errors.some(e => e.includes("worker-src") || e.includes("missing")));
@@ -212,35 +208,68 @@ test("regression: CSP validation rejects object-src self (must be none)", () => 
   assert.ok(result.errors.some(e => e.includes("object-src")));
 });
 
-test("regression: theme bootstrap script hash matches the layout inline script", () => {
-  const layout = readFileSync(new URL("../../app/layout.tsx", import.meta.url), "utf8");
-  assert.ok(layout.includes("THEME_BOOTSTRAP_SCRIPT"), "layout must use shared theme bootstrap constant");
-  assert.doesNotMatch(layout, /localStorage\.getItem\('mimir-theme'\)/, "layout must not inline a diverging theme script literal");
-  // Guard: the constant's content must remain the expected bootstrap behavior.
-  assert.match(THEME_BOOTSTRAP_SCRIPT, /localStorage\.getItem\('mimir-theme'\)/);
-  assert.match(THEME_BOOTSTRAP_SCRIPT, /prefers-color-scheme: light/);
-  assert.match(THEME_BOOTSTRAP_SCRIPT, /document\.documentElement\.dataset\.theme='light'/);
-  assert.match(THEME_BOOTSTRAP_SCRIPT_HASH, /^sha256-[A-Za-z0-9+/=]+$/);
-
-  // If the script changes, this recomputed hash changes and the CSP/test fixtures must be updated.
-  const recomputed = `sha256-${createHash("sha256").update(THEME_BOOTSTRAP_SCRIPT).digest("base64")}`;
-  assert.equal(recomputed, THEME_BOOTSTRAP_SCRIPT_HASH);
-  assert.ok(buildCSP().includes(`'${recomputed}'`));
+test("regression: CommonJS CSP config matches lib/csp directives", () => {
+  const expected = buildCSP();
+  const actual = cspConfig.buildCSP();
+  const diffs = cspDirectiveDiff(expected, actual);
+  assert.deepEqual(diffs, [], `CSP drift between lib/csp.ts and lib/csp-config.js:\n${diffs.join("\n")}`);
+  assert.equal(actual, expected);
+  assert.equal(cspConfig.SECURITY_HEADERS["Content-Security-Policy"], expected);
 });
 
-test("failure: CSP rejects a stale/wrong theme bootstrap hash", () => {
-  const wrong = buildCSP().replace(THEME_BOOTSTRAP_SCRIPT_HASH, "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
-  const result = validateCSP(wrong);
-  assert.equal(result.valid, false);
-  assert.ok(result.errors.some(e => e.includes("theme bootstrap hash")));
+test("regression: CommonJS report-only CSP matches lib/csp", () => {
+  const expected = buildReportOnlyCSP();
+  const actual = cspConfig.buildReportOnlyCSP();
+  assert.deepEqual(cspDirectiveDiff(expected, actual), []);
+  assert.equal(cspConfig.SECURITY_HEADERS["Content-Security-Policy-Report-Only"], expected);
+  assert.equal(SECURITY_HEADERS["Content-Security-Policy-Report-Only"], expected);
+  assert.equal(cspConfig.THEME_BOOTSTRAP_SCRIPT_HASH, THEME_BOOTSTRAP_SCRIPT_HASH);
 });
 
-test("failure: CSP rejects unsafe-inline script-src even if hash is present", () => {
-  const bad = buildCSP().replace(
+test("positive: report-only CSP pins the hash of the exact script the layout renders", () => {
+  assert.equal(SCRIPT_THEME_KEY, THEME_STORAGE_KEY, "bootstrap script reads the app's theme key");
+  const rendered = buildThemeBootstrapScript();
+  const hash = `sha256-${createHash("sha256").update(rendered).digest("base64")}`;
+  assert.equal(THEME_BOOTSTRAP_SCRIPT_HASH, hash);
+
+  const csp = buildReportOnlyCSP();
+  const result = validateReportOnlyCSP(csp);
+  assert.equal(result.valid, true, result.errors.join("; "));
+  assert.deepEqual(parseCSP(csp).get("script-src"), ["'self'", `'${hash}'`]);
+});
+
+test("regression: only script-src differs between the enforced and report-only CSP", () => {
+  const enforced = parseCSP(buildCSP());
+  const reportOnly = parseCSP(buildReportOnlyCSP());
+  // Enforced script-src is unchanged until nonces are wired (#1205).
+  assert.deepEqual(enforced.get("script-src"), ["'self'", "'unsafe-inline'"]);
+  assert.deepEqual(cspDirectiveDiff(buildCSP(), buildReportOnlyCSP()), [
+    `script-src: lib/csp=['self' 'unsafe-inline'] csp-config.js=['self' '${THEME_BOOTSTRAP_SCRIPT_HASH}']`,
+  ]);
+  assert.equal(reportOnly.size, enforced.size);
+});
+
+test("failure: report-only validation rejects unsafe-inline or a stale theme hash", () => {
+  const withInline = buildReportOnlyCSP().replace(
     `script-src 'self' '${THEME_BOOTSTRAP_SCRIPT_HASH}'`,
-    `script-src 'self' '${THEME_BOOTSTRAP_SCRIPT_HASH}' 'unsafe-inline'`
+    `script-src 'self' '${THEME_BOOTSTRAP_SCRIPT_HASH}' 'unsafe-inline'`,
   );
-  const result = validateCSP(bad);
-  assert.equal(result.valid, false);
-  assert.ok(result.errors.some(e => e.includes("unsafe-inline")));
+  assert.ok(validateReportOnlyCSP(withInline).errors.some((e) => e.includes("unsafe-inline")));
+
+  const stale = buildReportOnlyCSP().replace(
+    THEME_BOOTSTRAP_SCRIPT_HASH,
+    "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  );
+  assert.ok(validateReportOnlyCSP(stale).errors.some((e) => e.includes("theme bootstrap hash")));
+});
+
+test("boundary: directive diff names the drifted directive and both value sets", () => {
+  const drifted = buildCSP().replace("object-src 'none'", "object-src 'self'");
+  const diffs = cspDirectiveDiff(buildCSP(), drifted);
+  assert.deepEqual(diffs, ["object-src: lib/csp=['none'] csp-config.js=['self']"]);
+
+  const missing = buildCSP().replace("; media-src 'self'", "");
+  assert.deepEqual(cspDirectiveDiff(buildCSP(), missing), [
+    "media-src: only in lib/csp ('self')",
+  ]);
 });

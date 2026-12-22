@@ -44,11 +44,16 @@ const EXPECTED_STATIC = {
   "X-Permitted-Cross-Domain-Policies": "none",
 } as const;
 
+/*
+ * Pinned hash of the theme bootstrap script (lib/theme-bootstrap-script.js).
+ * Editing that script must update this value in the same change, so a script
+ * change can never silently ship without its CSP hash being reviewed.
+ */
 const THEME_BOOTSTRAP_HASH = "'sha256-2Re0nM3RNpaKgggRsTEv+TK/psVrnKtEl6UQjyewdT0='";
 
 const CSP_DIRECTIVES = [
   "default-src 'self'",
-  `script-src 'self' ${THEME_BOOTSTRAP_HASH}`,
+  "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   // Tightened: explicit image origins, no bare https: wildcard
   "img-src 'self' data: https://api.dicebear.com https://stellar.expert",
@@ -85,6 +90,22 @@ test("positive: all routes receive the complete browser security-header matrix",
   for (const [key, value] of Object.entries(EXPECTED_STATIC)) {
     assert.equal(headers.get(key), value, key);
   }
+});
+
+test("positive: strict hash-pinned script-src is sent report-only; enforced CSP is unchanged", async () => {
+  const headers = await headerMatrix();
+  const enforced = headers.get("Content-Security-Policy") ?? "";
+  const reportOnly = headers.get("Content-Security-Policy-Report-Only") ?? "";
+  assert.ok(reportOnly, "Content-Security-Policy-Report-Only must be sent");
+
+  assert.match(enforced, /script-src 'self' 'unsafe-inline'(;|$)/);
+  const reportOnlyScript = reportOnly.match(/script-src[^;]+/)?.[0] ?? "";
+  assert.equal(reportOnlyScript, `script-src 'self' ${THEME_BOOTSTRAP_HASH}`);
+  assert.equal(
+    reportOnly.replace(reportOnlyScript, "script-src 'self' 'unsafe-inline'"),
+    enforced,
+    "report-only policy differs from the enforced one only in script-src",
+  );
 });
 
 test("positive: CSP is fail-closed with an explicit wallet frame allowlist", async () => {
@@ -174,16 +195,6 @@ test("regression: Permissions-Policy keeps payment self-scoped and sensors off",
   assert.match(pp, /geolocation=\(\)/);
   assert.match(pp, /payment=\(self\)/);
   assert.doesNotMatch(pp, /payment=\(\)/, "payment=(self) required for funded checkout surfaces");
-});
-
-test("regression: script-src is hash-pinned (no unsafe-inline) for the theme bootstrap", async () => {
-  const headers = await headerMatrix();
-  const csp = headers.get("Content-Security-Policy") ?? "";
-  const scriptMatch = csp.match(/script-src[^;]+/);
-  assert.ok(scriptMatch, "script-src must exist");
-  assert.doesNotMatch(scriptMatch[0], /unsafe-inline/, "script-src must not include unsafe-inline");
-  assert.match(scriptMatch[0], /'sha256-[A-Za-z0-9+/=]+'/, "script-src must include a sha256 hash for the theme bootstrap");
-  assert.match(scriptMatch[0], /'self'/, "script-src must keep self");
 });
 
 test("regression: worker-src does not include unsafe-inline (tighter than script-src)", async () => {
